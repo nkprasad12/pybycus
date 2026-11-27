@@ -24,8 +24,9 @@ class Txt(File):
     the end of block marker for the final block. Records do not
     span blocks. """
 
-    def __init__(self, path):
+    def __init__(self, path, decode=True):
         super().__init__(path)
+        self._decode = decode
 
         # Processing a block of text is therefore simple. Read in
         # all bytes with the sign bit set. This is the ID for the first
@@ -44,13 +45,15 @@ class Txt(File):
                 elif b > 0x7f:
                     ids = self.read_id()
                 else:
-                    self._content.append([self._id.copy(), self.read_string()])
+                    self._content.append(
+                        [self._id.copy(), self.read_string(decode=decode)]
+                    )
         finally:
             self._f.close()
 
-def content(path):
+def content(path, decode=True):
     """ Return the content of a TXT file. """
-    return Txt(path).content()
+    return Txt(path, decode=decode).content()
 
 if __name__ == "__main__":
     import sys

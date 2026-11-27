@@ -283,7 +283,7 @@ class BetaCode:
         10: '\u005B',     # [ Large Left Square Bracket
         11: '\u208D',     # ( Subscript Left Parentheses
         12: '\u2192',     # → Rightward Arrow - Left Arrow Bracket
-        13: '$3\u005B',     # [ Italic Left Square Bracket
+        13: '\u005B',     # [ Italic Left Square Bracket
         14: '\u007c\u003a',     # |: Vertical Line and Colon - Left Hymn Refrain Bracket
         15: '',           # non-TLG Franklin Decipherment of Codes
         16: '\u27E6',     # ⟦ Left White Square Bracket
@@ -328,10 +328,10 @@ class BetaCode:
         7: '\u2E45',     # ⌋ Right High Corner Bracket
         8: '\u2E43',     # ⌉ Right Low Corner Bracket
         9: '\u2027',     # ‧ Hyphenation Point - Right Raised Dot Bracket
-        10: '\u005b',     # ] Large Right Square Bracket
+        10: '\u005D',     # ] Large Right Square Bracket
         11: '\u208E',     # ) Subscript Right Parentheses
         12: '\u2190',     # ← Leftward Arrow - Right Arrow Bracket
-        13: '\u005D$',     # ] Italic Right Square Bracket
+        13: '\u005D',     # ] Italic Right Square Bracket
         14: '\u003A\u007c',     # :| Colon and Vertical Line - Right Hymn Refrain Bracket
         15: '',           # non-TLG Franklin Decipherment of Codes
         16: '\u27E7',     # ⟧ Right White Square Bracket

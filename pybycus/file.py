@@ -102,10 +102,12 @@ class File:
         """ Read unsigned int from file. """
         return int.from_bytes(self._f.read(4), byteorder="big")
 
-    def read_nstring(self, length):
-        """ Read string of length `length'. """
-        string = self._f.read(length).decode("utf-8")
-        return pybycus.beta.convert(string)
+    def read_nstring(self, length, decode=True):
+        """ Read string of length `length', optionally decoding Beta Code. """
+        raw_bytes = self._f.read(length)
+        if not decode:
+            return raw_bytes.decode("latin-1")
+        return pybycus.beta.convert(raw_bytes.decode("utf-8"))
 
     def read_cstring(self):
         """ Read raw 0xff-terminated ASCII ID string without Beta Code conversion.
@@ -123,15 +125,18 @@ class File:
             chars.append(chr(self.read_ubyte7()))
         return "".join(chars)
 
-    def read_string(self):
-        """ Read 7-bit character string and decode using stateful Beta Code decoder. """
+    def read_string(self, decode=True):
+        """ Read 7-bit character string, optionally decoding with stateful Beta Code. """
         chars = []
         while True:
             b = self.peek_ubyte()
             if b is None or b > 0x7f:
                 break
             chars.append(chr(self.read_ubyte()))
-        return self._beta.convert("".join(chars))
+        raw = "".join(chars)
+        if not decode:
+            return raw
+        return self._beta.convert(raw)
 
     def _clear_id_keys(self, predicate):
         """ Remove all keys from `self._id` matching `predicate`. """

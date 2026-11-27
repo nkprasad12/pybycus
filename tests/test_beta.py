@@ -173,6 +173,13 @@ class TestBetaCodeSigmaAndNormalization(unittest.TestCase):
             out = beta.convert(sample)
             self.assertTrue(unicodedata.is_normalized("NFC", out), f"Not NFC: {out!r}")
 
+    def test_bracket_table_fixes(self):
+        # [10 / ]10: Large square brackets (ESCAPE_RSQUARE[10] was previously '[')
+        self.assertEqual(beta.convert("[10text]10"), "[text]")
+        # [13 / ]13: Italic square brackets (previously leaked '$3[' and ']$')
+        self.assertEqual(beta.convert("[13text]13"), "[text]")
+        self.assertNotIn("$", beta.convert("[13text]13"))
+
 
 if __name__ == "__main__":
     unittest.main()

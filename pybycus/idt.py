@@ -54,8 +54,9 @@ class Idt(File):
     for the line. """
 
     # pylint: disable=R0912,R0915
-    def __init__(self, path):
+    def __init__(self, path, decode=True):
         super().__init__(path)
+        self._decode = decode
 
         # Each entry in the ID table is introduced by a type code
         # byte from zero to thirty-one (decimal). Each type of entry
@@ -160,9 +161,9 @@ class Idt(File):
                     identifier = self.read_ubyte()
                     length = self.read_ubyte()
                     if identifier == 0x00:
-                        author["anam"] = self.read_nstring(length)
+                        author["anam"] = self.read_nstring(length, decode=decode)
                     elif identifier == 0x01:
-                        work["wnam"] = self.read_nstring(length)
+                        work["wnam"] = self.read_nstring(length, decode=decode)
                 # 17 Description of ID fields n,v..z. Followed by a 1-byte field
                 # identifier. For documents, the n-level identifier = 0,
                 # and no other levels are described. For v..z levels, the
@@ -177,7 +178,7 @@ class Idt(File):
                     level = self.read_ubyte()
                     assert 0 <= level <= 4
                     length = self.read_ubyte()
-                    desc = self.read_nstring(length)
+                    desc = self.read_nstring(length, decode=decode)
                     work["desc"][level] = desc
                 # 18-30 * Undefined
                 elif 18 <= self.peek_ubyte() <= 30:
@@ -196,9 +197,9 @@ class Idt(File):
         assert len(self._content) == 1
         self._content = self._content[0]
 
-def content(path):
+def content(path, decode=True):
     """ Return the content of an IDT file. """
-    return Idt(path).content()
+    return Idt(path, decode=decode).content()
 
 if __name__ == "__main__":
     import sys

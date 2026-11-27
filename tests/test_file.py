@@ -476,6 +476,11 @@ class TestIdtAndAuthtabCompat(_TempFileTestCase):
         self.assertEqual(work["wnam"], "De Ὀρέστης")
         self.assertEqual(work["desc"], {0: "line", 1: "book"})
 
+        # decode=False preserves raw Beta Code in IDT names
+        raw_idt = pybycus.idt.content(path, decode=False)
+        self.assertEqual(raw_idt["works"]["001"]["wnam"], "De $*)ORE/STHS&")
+        self.assertEqual(raw_idt["works"]["001"]["desc"], {0: "line", 1: "book"})
+
     def test_authtab_parses_library_and_entries(self):
         stream = b"".join([
             b"*LAT", struct.pack(">I", 64), b"Latin Authors", b"\xff",
@@ -492,6 +497,86 @@ class TestIdtAndAuthtabCompat(_TempFileTestCase):
         self.assertEqual(authtab[0]["entries"][0]["id"], "LAT0474")
         self.assertEqual(authtab[0]["entries"][0]["name"], "Cicero")
         self.assertEqual(authtab[0]["entries"][0]["aliases"], ["M. Tullius Cicero"])
+
+
+class TestRawNonDecodingMode(_TempFileTestCase):
+    def test_txt_decode_false_preserves_raw_beta_escapes_and_id_isolation(self):
+        raw_line1 = '&7LEMMA& {43$*)ORE/STHS&}43 %1 %19 #1110 @8 "0dictum"0 a-b'
+        raw_line2 = '{1editor}1 [2supp]2 $LO/GOS&'
+        raw_line3 = 'Work 2 raw %0 #150'
+        stream = b"".join([
+            _id_escape_cstring(0x80, "2349"),
+            _id_escape_cstring(0x81, "005"),
+            _id_literal(0x9, 1),
+            _id_literal(0x8, 1),
+            _id_escape_cstring(0xe3, "Serv."),
+            _id_escape_cstring(0xfa, "1"),
+            raw_line1.encode("ascii"),
+            _id_inc(0x8),
+            raw_line2.encode("ascii"),
+            # Work transition must still clear stale levels and descriptors
+            _id_escape_cstring(0x81, "006"),
+            _id_literal(0x8, 1),
+            raw_line3.encode("ascii"),
+            b"\xf0\xfe\x00",
+        ])
+        path = self._write_bin("RAW.TXT", stream)
+
+        raw_records = pybycus.txt.content(path, decode=False)
+        self.assertEqual(len(raw_records), 3)
+        self.assertEqual(raw_records[0][1], raw_line1)
+        self.assertEqual(raw_records[0][0][0x80], "2349")
+        self.assertEqual(raw_records[0][0][0x81], "005")
+        self.assertEqual(raw_records[0][0][0x9], "1")
+        self.assertEqual(raw_records[0][0][0x8], "1")
+        self.assertEqual(raw_records[0][0][0xe3], "Serv.")
+        self.assertEqual(raw_records[0][0][0xfa], "1")
+
+        self.assertEqual(raw_records[1][1], raw_line2)
+        self.assertEqual(raw_records[1][0][0x8], "2")
+        self.assertEqual(raw_records[1][0][0xe3], "Serv.")
+
+        # Work 006: stale 0x9, 0xe3, 0xfa cleared identically to decode=True
+        self.assertEqual(raw_records[2][1], raw_line3)
+        self.assertEqual(raw_records[2][0][0x81], "006")
+        self.assertEqual(raw_records[2][0][0x8], "1")
+        self.assertNotIn(0x9, raw_records[2][0])
+        self.assertNotIn(0xe3, raw_records[2][0])
+        self.assertNotIn(0xfa, raw_records[2][0])
+
+        # Default decode=True behavior is unchanged
+        decoded_records = pybycus.txt.content(path)
+        self.assertEqual(
+            decoded_records[0][1],
+            "LEMMA Ὀρέστης     “dictum” a\u2010b",
+        )
+        self.assertEqual(decoded_records[1][1], "editor \u27E8supp\u27E9 λόγος")
+        self.assertEqual(decoded_records[2][1], "Work 2 raw  ")
+        # IDs match identically between decode=False and decode=True
+        self.assertEqual(
+            [r[0] for r in raw_records],
+            [r[0] for r in decoded_records],
+        )
+
+    def test_file_read_string_and_read_nstring_decode_flag(self):
+        data = b"$LO/GOS&" + b"\xff" + b"$KAI/&\x80\xfe"
+        path = self._write_bin("READERS.BIN", data)
+
+        f = pybycus.file.File(path)
+        try:
+            self.assertEqual(f.read_string(decode=False), "$LO/GOS&")
+            self.assertEqual(f.read_ubyte(), 0xff)
+            self.assertEqual(f.read_nstring(8, decode=False), "$KAI/&\x80\xfe")
+        finally:
+            f._f.close()
+
+        f2 = pybycus.file.File(path)
+        try:
+            self.assertEqual(f2.read_string(decode=True), "λόγος")
+            self.assertEqual(f2.read_ubyte(), 0xff)
+            self.assertEqual(f2.read_nstring(6, decode=True), "καί")
+        finally:
+            f2._f.close()
 
 
 if __name__ == "__main__":
