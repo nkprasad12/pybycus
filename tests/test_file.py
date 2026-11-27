@@ -172,18 +172,18 @@ class TestTxtWorkAndAuthorIsolation(_TempFileTestCase):
 
 
 class TestTxtStatefulBetaCode(_TempFileTestCase):
-    def test_multiline_greek_and_quotes_persist_within_work_and_reset_on_new_work(self):
+    def test_line_scoped_greek_resets_while_quotes_persist_within_work_and_reset_on_new_work(self):
         stream = b"".join([
             _id_escape_cstring(0x80, "0474"),
             _id_escape_cstring(0x81, "001"),
             _id_literal(0x8, 1),
             b'Latin $"0*)ORE/STHS',
             _id_inc(0x8),
-            b'KAI\\ TURANNI/DOS"0& finit.',
+            b'$KAI\\ TURANNI/DOS"0& finit.',
             _id_inc(0x8),
             # Leave Greek and quote unclosed at end of work 001
             b'$"0LO/GOS',
-            # New work 002 must reset alphabet to Latin and quote polarity to open
+            # New work 002 must reset quote polarity to open and alphabet to Latin
             _id_escape_cstring(0x81, "002"),
             _id_literal(0x8, 1),
             b'"0Salve"0',
@@ -196,9 +196,9 @@ class TestTxtStatefulBetaCode(_TempFileTestCase):
         self.assertEqual(records[2][1], "“λόγος")
         self.assertEqual(records[3][1], "“Salve”")
 
-    def test_same_work_block_header_preserves_greek_and_descriptors(self):
+    def test_same_work_block_header_preserves_quotes_and_descriptors(self):
         # At an 8KB block boundary within the same work, 0x80 and 0x81 are repeated
-        # with identical values; Greek mode, quote state, and descriptors must persist.
+        # with identical values; quote state and descriptors must persist while $ is line-scoped.
         stream = b"".join([
             _id_escape_cstring(0x80, "0474"),
             _id_escape_cstring(0x81, "001"),
@@ -210,7 +210,7 @@ class TestTxtStatefulBetaCode(_TempFileTestCase):
             _id_escape_cstring(0x80, "0474"),
             _id_escape_cstring(0x81, "001"),
             _id_literal(0x8, 2),
-            b'KAI/"0&',
+            b'$KAI/"0&',
         ])
         path = self._write_bin("BLOCK.TXT", stream)
         records = pybycus.txt.content(path)
@@ -238,7 +238,7 @@ class TestTxtStatefulBetaCode(_TempFileTestCase):
             _id_escape_cstring(0x80, "MT"),
             _id_escape_cstring(0x81, "002"),
             _id_literal(0x8, 2),
-            b'KAI/"0',
+            b'$KAI/"0',
         ])
         path = self._write_bin("CIV_INC.TXT", stream)
         records = pybycus.txt.content(path)
@@ -256,22 +256,22 @@ class TestTxtStatefulBetaCode(_TempFileTestCase):
 
     def test_numeric_work_id_unpadded_vs_padded_header_preserves_state(self):
         # Even if a file sets 0x81 via literal 2 ("2") and later restates "002",
-        # numeric comparison treats them as the same work.
+        # numeric comparison treats them as the same work (preserving quote polarity & desc).
         stream = b"".join([
             _id_escape_cstring(0x80, "0474"),
             bytes([0xe2, 0x81]),  # 0x81 = "2"
             _id_escape_cstring(0xfa, "note"),
             _id_literal(0x8, 1),
-            b'$LO/GOS',
+            b'$"0LO/GOS',
             b"\xfe",
             _id_escape_cstring(0x80, "0474"),
             _id_escape_cstring(0x81, "002"),
             _id_literal(0x8, 2),
-            b'KAI/&',
+            b'$KAI/"0&',
         ])
         path = self._write_bin("PADDED_EQ.TXT", stream)
         records = pybycus.txt.content(path)
-        self.assertEqual(records[1][1], "καί")
+        self.assertEqual(records[1][1], "καί”")
         self.assertEqual(records[1][0][0xfa], "note")
 
 
@@ -544,14 +544,14 @@ class TestRawNonDecodingMode(_TempFileTestCase):
         self.assertNotIn(0xe3, raw_records[2][0])
         self.assertNotIn(0xfa, raw_records[2][0])
 
-        # Default decode=True behavior is unchanged
+        # Default decode=True behavior decodes all Stage 2 escapes
         decoded_records = pybycus.txt.content(path)
         self.assertEqual(
             decoded_records[0][1],
-            "LEMMA Ὀρέστης     “dictum” a\u2010b",
+            "LEMMA Ὀρέστης \u00B7 \u2013 \u2013  “dictum” a\u2010b",
         )
         self.assertEqual(decoded_records[1][1], "editor \u27E8supp\u27E9 λόγος")
-        self.assertEqual(decoded_records[2][1], "Work 2 raw  ")
+        self.assertEqual(decoded_records[2][1], "Work 2 raw \u2020 \u221E")
         # IDs match identically between decode=False and decode=True
         self.assertEqual(
             [r[0] for r in raw_records],

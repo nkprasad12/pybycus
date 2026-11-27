@@ -14,6 +14,17 @@ _GREEK_DIACRITIC_ORDER = {
     '|': 2,   # iota subscript
     '?': 3,   # combining dot below
 }
+_LATIN_VOWELS = frozenset("aAeEiIoOuUyY")
+_ALLOWED_SCOPES = frozenset((0, 1, 43))
+_ALLOWED_FONTS = frozenset((0, 1, 3, 7))
+_ALLOWED_AT = frozenset((0, 1, 6, 8))
+_ALLOWED_ANGLE = frozenset((0, 30))
+_STRICT_BRACKETS = frozenset((0, 2))
+_QUOTE_LEFT_OPEN = frozenset("([{\u27E8\u2014\u2013\u2010-")
+_QUOTE_LEFT_CLOSE = frozenset(".,;:!?)]\u27E9")
+_QUOTE_RIGHT_CLOSE = frozenset(".,;:!?)]_-")
+_QUOTE_RIGHT_OPEN = frozenset("([{")
+_ZERO_WIDTH_ESCAPES = frozenset("$&@{}<>")
 
 
 def _is_greek_letter(ch):
@@ -22,6 +33,61 @@ def _is_greek_letter(ch):
         ('\u0370' <= ch <= '\u03FF' or '\u1F00' <= ch <= '\u1FFF')
         and unicodedata.category(ch).startswith('L')
     )
+
+
+def _prev_base_char(out):
+    """ Return the most recent non-combining (non-Mn) character in `out`, or None. """
+    j = len(out) - 1
+    while j >= 0 and unicodedata.category(out[j]) == 'Mn':
+        j -= 1
+    return out[j] if j >= 0 else None
+
+
+def _classify_quote_left(out):
+    """ Classify the left context of a quotation mark as 'open', 'close', or 'neutral'. """
+    prev = _prev_base_char(out)
+    if prev is None or prev.isspace() or prev in _QUOTE_LEFT_OPEN:
+        return "open"
+    cat = unicodedata.category(prev)
+    if cat[0] in ("L", "N") or prev in _QUOTE_LEFT_CLOSE:
+        return "close"
+    return "neutral"
+
+
+def _classify_quote_right(string, pos, alphabet):
+    """ Classify the right context of a quotation mark in raw Beta Code. """
+    n = len(string)
+    j = pos
+    cur_alpha = alphabet
+    while j < n:
+        ch = string[j]
+        if ch in _ZERO_WIDTH_ESCAPES:
+            j += 1
+            while j < n and string[j].isdigit():
+                j += 1
+            if j < n and string[j] == '`':
+                j += 1
+            if ch == '$':
+                cur_alpha = "g"
+            elif ch == '&':
+                cur_alpha = "l"
+            continue
+        if ch.isspace():
+            return "close"
+        if ch == '[':
+            return "open"
+        if ch == ']':
+            return "close"
+        if ch in ('%', '#', '"', '^'):
+            return "neutral"
+        if ch.isalpha() or ch.isdigit() or (cur_alpha == "g" and ch == '*'):
+            return "open"
+        if ch in _QUOTE_RIGHT_OPEN:
+            return "open"
+        if ch in _QUOTE_RIGHT_CLOSE:
+            return "close"
+        return "neutral"
+    return "close"
 
 
 class BetaCode:
@@ -179,14 +245,20 @@ class BetaCode:
 
     # 1.5 $ and & – Text Styles
 
-    def process_dollar(self, mod):
+    def process_dollar(self, mod, *, strict=False):
         """ Process beta code starting with $. """
+        if strict and mod != 0:
+            raise ValueError(f"Unknown Beta Code escape '${mod}'")
         self._alphabet = "g"
+        self._font = None
         return ""
 
-    def process_ampersand(self, mod):
+    def process_ampersand(self, mod, *, strict=False):
         """ Process beta code starting with &. """
+        if strict and mod not in _ALLOWED_FONTS:
+            raise ValueError(f"Unknown Beta Code escape '&{mod}'")
         self._alphabet = "l"
+        self._font = mod if mod in (1, 3, 7) else None
         return ""
 
     # 2. Formatting Beta Codes
@@ -196,36 +268,59 @@ class BetaCode:
 
     # 2.1 ^ and @ – Page Formatting
 
-    def process_hat(self, mod):
+    def process_hat(self, mod, *, strict=False):
         """ Process beta code starting with ^. """
-            # Blank Quarter Space
+        if strict:
+            raise ValueError(f"Unknown Beta Code escape '^{mod}'")
+        # Blank Quarter Space
         return " " * int(mod / 4)
 
-    def process_at(self, mod):
+    def process_at(self, mod, *, strict=False):
         """ Process beta code starting with @. """
-            # Nothing to do
+        if strict and mod not in _ALLOWED_AT:
+            raise ValueError(f"Unknown Beta Code escape '@{mod}'")
         return ""
 
     # 2.2 { – Textual Mark-Up
 
-    def process_lcurly(self, mod):
+    def process_lcurly(self, mod, *, strict=False):
         """ Process beta code starting with {. """
-            # Nothing to do
+        if strict and mod not in _ALLOWED_SCOPES:
+            raise ValueError(f"Unknown Beta Code escape '{{{mod}'")
+        if mod in _ALLOWED_SCOPES:
+            self._scopes.append(mod)
         return ""
 
-    def process_rcurly(self, mod):
+    def process_rcurly(self, mod, *, strict=False):
         """ Process beta code starting with }. """
-            # Nothing to do
+        if strict and mod not in _ALLOWED_SCOPES:
+            raise ValueError(f"Unknown Beta Code escape '}}{mod}'")
+        for idx in range(len(self._scopes) - 1, -1, -1):
+            if self._scopes[idx] == mod:
+                del self._scopes[idx]
+                return ""
+        if strict:
+            raise ValueError(f"Unmatched closing Beta Code scope '}}{mod}'")
         return ""
 
     # 2.3 < – Text Formatting
 
-    def process_langle(self, mod):
+    def process_langle(self, mod, *, strict=False):
         """ Process beta code starting with <. """
+        if strict and mod not in _ALLOWED_ANGLE:
+            raise ValueError(f"Unknown Beta Code escape '<{mod}'")
+        if mod in _ALLOWED_ANGLE:
+            self._overline = True
         return ""
 
-    def process_rangle(self, mod):
+    def process_rangle(self, mod, *, strict=False):
         """ Process beta code starting with >. """
+        if strict and mod not in _ALLOWED_ANGLE:
+            raise ValueError(f"Unknown Beta Code escape '>{mod}'")
+        if strict and not self._overline:
+            raise ValueError(f"Unmatched closing overline escape '>{mod}'")
+        if mod in _ALLOWED_ANGLE:
+            self._overline = False
         return ""
 
     # 3. Further punctuation and characters
@@ -257,16 +352,43 @@ class BetaCode:
         # "60-"69 Epigraphical Project Quotation Marks
     }
 
-    def process_quotes(self, mod):
+    def process_quotes(self, mod, *, strict=False, out=None, string=None, pos=None):
         """ Process beta code starting with ". """
         try:
             quotes = self.ESCAPE_QUOTES[mod]
         except KeyError:
+            if strict:
+                raise ValueError(f"Unknown Beta Code escape '\"{mod}'") from None
             print("!!! \"%s" % mod)
             return ""
-        state = self._quote_state.get(mod, True)
-        self._quote_state[mod] = not state
-        return quotes[state]
+        toggle_state = self._quote_state.get(mod, True)
+        if quotes[True] == quotes[False] or out is None or string is None or pos is None:
+            self._quote_state[mod] = not toggle_state
+            return quotes[toggle_state]
+
+        left_kind = _classify_quote_left(out)
+        right_kind = _classify_quote_right(string, pos, self._alphabet)
+        if left_kind == "open" and right_kind in ("open", "neutral"):
+            chosen = True
+            ambiguous = False
+        elif right_kind == "open" and left_kind == "neutral":
+            chosen = True
+            ambiguous = False
+        elif left_kind == "close" and right_kind in ("close", "neutral"):
+            chosen = False
+            ambiguous = False
+        elif right_kind == "close" and left_kind == "neutral":
+            chosen = False
+            ambiguous = False
+        else:
+            chosen = toggle_state
+            ambiguous = True
+            self._ambiguous_quotes += 1
+
+        if not ambiguous and chosen != toggle_state:
+            self._context_vs_toggle_disagreements += 1
+        self._quote_state[mod] = not chosen
+        return quotes[chosen]
 
     # 3.2. [ – Brackets
     ESCAPE_LSQUARE = {
@@ -366,32 +488,101 @@ class BetaCode:
         85: '\u2E29',     # )) Right Double Parenthesis
     }
 
-    def process_lsquare(self, mod):
+    def process_lsquare(self, mod, *, strict=False):
         """ Process beta code starting with [. """
+        if strict and mod not in _STRICT_BRACKETS:
+            raise ValueError(f"Unknown Beta Code escape '[{mod}'")
         try:
             return self.ESCAPE_LSQUARE[mod]
         except KeyError:
+            if strict:
+                raise ValueError(f"Unknown Beta Code escape '[{mod}'") from None
             print("!!! [%s" % mod)
             return ""
 
-    def process_rsquare(self, mod):
+    def process_rsquare(self, mod, *, strict=False):
         """ Process beta code starting with ]. """
+        if strict and mod not in _STRICT_BRACKETS:
+            raise ValueError(f"Unknown Beta Code escape ']{mod}'")
         try:
             return self.ESCAPE_RSQUARE[mod]
         except KeyError:
+            if strict:
+                raise ValueError(f"Unknown Beta Code escape ']{mod}'") from None
             print("!!! ]%s" % mod)
             return ""
 
     # 3.3 % – Additional Punctuation and Characters
+    ESCAPE_PERCENT = {
+        0: '\u2020',          # † Dagger / obelus / crux
+        1: '\u0323',          # Combining Dot Below
+        3: '/',               # Slash / verse boundary
+        19: '\u2013',         # – En Dash
+        40: '\u23D1',         # ⏑ Metrical Breve
+        41: '\u2013',         # – Metrical Long
+        42: '\u23D5',         # ⏕ Metrical Two Shorts Over One Long
+        45: '\u23D3',         # ⏓ Metrical Short Over Long (anceps)
+        46: '\u23D4',         # ⏔ Metrical Long Over Two Shorts
+        145: '\u2013\u0301',  # –́ Metrical Long with Ictus
+        146: '\u00B7',        # · Middle Dot
+        149: '\u0328',        # Combining Ogonek (e-caudata)
+        150: '|',             # Metrical foot/caesura divider
+        160: '\u2212',        # − Minus Sign
+    }
 
-    def process_percent(self, mod):
+    def process_percent(self, mod, *, strict=False, out=None, prev_was_at=False):
         """ Process beta code starting with %. """
+        if mod in (1, 26, 27):
+            prev = _prev_base_char(out) if out else None
+            is_after_letter = (
+                not prev_was_at
+                and prev is not None
+                and unicodedata.category(prev).startswith('L')
+            )
+            if mod == 1:
+                return '\u0323' if is_after_letter else '\u00B7'
+            if mod == 26:
+                return '\u0304' if is_after_letter else '\u00AF'
+            return '\u0306' if is_after_letter else '\u02D8'
+        if mod in self.ESCAPE_PERCENT:
+            return self.ESCAPE_PERCENT[mod]
+        if strict:
+            raise ValueError(f"Unknown Beta Code escape '%{mod}'")
         return ""
 
     # 3.4. # – Additional Characters
+    ESCAPE_HASH = {
+        2: '\u03DB',              # ϛ Stigma
+        150: '\u221E',            # ∞ Roman 1000
+        209: '\u263E',            # ☾ Crescent moon
+        1100: '\u2183',           # Ↄ Sicilicus
+        1105: 'M\u030A',          # M̊ Modius
+        1107: 'S\u0336S\u0336',   # S̶S̶ Sestertius
+        1108: 'X\u0336',          # X̶ Denarius
+        1109: '=',                # = Sextans
+        1110: '\u2013',           # – Uncia
+        1119: '\u0110',           # Đ 500
+        1123: '\u0142',           # ł Barred l (Kł. / Iuł.)
+        1125: '\u25D0',           # ◐ Half moon
+        1126: '\u25CB',           # ○ Full moon
+        1127: 'V\u0336',          # V̶ Quinarius
+        1128: 'I\u0336I\u0336S\u0336',  # I̶I̶S̶ Sestertius
+        1129: 'Z\u0336',          # Z̶ Congius
+        1130: '\\',               # \ Sextula
+        1131: '\\\\',             # \\ Binae sextulae
+        1132: '\\\u0336',         # \̶ Dimidia sextula
+        1133: '\u2108',           # ℈ Scruple
+        1134: 'Q\u0336',          # Q̶ Quadrantal
+        1135: '\uA76E',           # Ꝯ Hemina
+        1136: '\u2112',           # ℒ Semuncia
+    }
 
-    def process_hash(self, mod):
+    def process_hash(self, mod, *, strict=False):
         """ Process beta code starting with #. """
+        if mod in self.ESCAPE_HASH:
+            return self.ESCAPE_HASH[mod]
+        if strict:
+            raise ValueError(f"Unknown Beta Code escape '#{mod}'")
         return ""
 
     ESCAPE_CODES = {
@@ -410,29 +601,93 @@ class BetaCode:
         '#': process_hash,
     }
 
-    def __init__(self, string=None, default="l"):
-        """ Initialize a Beta Code decoder, optionally converting `string`. """
+    def __init__(self, string=None, default="l", *, line_scoped=True):
+        """ Initialize a Beta Code decoder, optionally converting `string`.
+
+        When `line_scoped=True` (default, matching PHI 5.3 corpus conventions),
+        alphabet (`$`/`&`), Latin font (`&1`/`&3`/`&7`), and overline (`<`/`<30`)
+        reset at the start of each `convert()`/`convert_spans()` call while brace
+        scopes (`{N`) and quote state persist across lines. Pass `line_scoped=False`
+        for streams where `$`/`&` persist across lines.
+        """
         self._default_alphabet = default
+        self._line_scoped = line_scoped
         self._alphabet = default
         self._quote_state = {}
+        self._ambiguous_quotes = 0
+        self._context_vs_toggle_disagreements = 0
+        self._scopes = []
+        self._font = None
+        self._overline = False
         self._content = ""
         if string is not None:
             self._content = self.convert(string)
 
+    @property
+    def active_scopes(self):
+        """ Return a tuple of currently open brace scope codes. """
+        return tuple(self._scopes)
+
+    @property
+    def open_quote_codes(self):
+        """ Return a sorted tuple of quote codes currently in open (odd) state. """
+        return tuple(sorted(k for k, is_opening in self._quote_state.items() if not is_opening))
+
+    @property
+    def quote_stats(self):
+        """ Return quote disambiguation counters for the current work/session. """
+        return {
+            "ambiguous": self._ambiguous_quotes,
+            "contextVsToggleDisagreements": self._context_vs_toggle_disagreements,
+        }
+
     def reset(self, alphabet=None):
-        """ Reset decoder alphabet and quote polarity state. """
-        self._alphabet = self._default_alphabet if alphabet is None else alphabet
+        """ Reset all work-scoped and line-scoped decoder state. """
+        if alphabet is not None:
+            self._default_alphabet = alphabet
+        self._alphabet = self._default_alphabet
         self._quote_state.clear()
+        self._ambiguous_quotes = 0
+        self._context_vs_toggle_disagreements = 0
+        self._scopes.clear()
+        self._font = None
+        self._overline = False
 
     def reset_quotes(self):
-        """ Reset quote open/close polarity state without changing alphabet. """
+        """ Reset quote open/close polarity state without changing scopes/alphabet. """
         self._quote_state.clear()
 
-    def convert(self, string):
-        """ Convert a Beta Code string to NFC-normalized UTF-8 using current state. """
+    def _current_style(self):
+        scopes = tuple(sorted(set(self._scopes)))
+        fonts = []
+        if self._font is not None:
+            fonts.append(self._font)
+        if self._overline:
+            fonts.append("overline")
+        return (scopes, tuple(fonts))
+
+    def _decode_chars(self, string, *, strict=False):
+        """ Decode one line of Beta Code into parallel (out_chars, out_styles) lists. """
+        if self._line_scoped:
+            self._alphabet = self._default_alphabet
+            self._font = None
+            self._overline = False
+
         out = []
+        styles = []
         bare_sigma_positions = []
         transparent_positions = set()
+        prev_was_at = False
+
+        def _emit(text):
+            cur_style = self._current_style()
+            for c in text:
+                if unicodedata.category(c) == 'Mn' and styles:
+                    styles.append(styles[-1])
+                else:
+                    styles.append(cur_style)
+                out.append(c)
+
         i = 0
         n = len(string)
         while i < n:
@@ -447,10 +702,23 @@ class BetaCode:
                 if i < n and string[i] == '`':
                     i += 1
                 start = len(out)
-                out.extend(self.ESCAPE_CODES[esc](self, mod))
+                if esc == '%':
+                    emitted = self.process_percent(
+                        mod, strict=strict, out=out, prev_was_at=prev_was_at
+                    )
+                elif esc == '"':
+                    emitted = self.process_quotes(
+                        mod, strict=strict, out=out, string=string, pos=i
+                    )
+                else:
+                    emitted = self.ESCAPE_CODES[esc](self, mod, strict=strict)
+                if emitted:
+                    _emit(emitted)
                 if esc in ('[', ']'):
                     transparent_positions.update(range(start, len(out)))
+                prev_was_at = (esc == '@')
             elif self._alphabet == "g" and ch == '*':
+                prev_was_at = False
                 j = i + 1
                 pre_diacritics = []
                 while j < n and string[j] in _GREEK_DIACRITICS:
@@ -464,30 +732,62 @@ class BetaCode:
                     base_key = "*" + string[j]
                     j += 1
                 if base_key is not None:
-                    out.append(self.ALPHABET_GREEK[base_key])
+                    _emit(self.ALPHABET_GREEK[base_key])
                     if pre_diacritics:
                         pre_diacritics.sort(key=lambda d: _GREEK_DIACRITIC_ORDER[d])
                         for d in pre_diacritics:
-                            out.append(self.ALPHABET_GREEK[d])
+                            _emit(self.ALPHABET_GREEK[d])
                     i = j
                 else:
-                    out.append(ch)
+                    _emit(ch)
                     i += 1
             elif self._alphabet == "g" and ch == 'S':
+                prev_was_at = False
                 if i + 1 < n and string[i + 1] in ("1", "2", "3"):
-                    out.append(self.ALPHABET_GREEK[string[i:i + 2]])
+                    _emit(self.ALPHABET_GREEK[string[i:i + 2]])
                     i += 2
                 else:
                     bare_sigma_positions.append(len(out))
-                    out.append(self.ALPHABET_GREEK['S'])
+                    _emit(self.ALPHABET_GREEK['S'])
                     i += 1
+            elif self._alphabet == "l" and ch in ('/', '+', '=', '\\'):
+                prev = _prev_base_char(out)
+                if ch == '/':
+                    if (
+                        not prev_was_at
+                        and prev is not None
+                        and unicodedata.category(prev).startswith('L')
+                    ):
+                        _emit('\u0301')
+                    else:
+                        _emit('\u00B4')
+                elif ch == '+':
+                    if not prev_was_at and prev in _LATIN_VOWELS:
+                        _emit('\u0308')
+                    else:
+                        _emit('+')
+                elif ch == '=':
+                    if not prev_was_at and prev in _LATIN_VOWELS:
+                        _emit('\u0302')
+                    elif prev_was_at or prev is None or prev.isspace():
+                        _emit('\u02C6')
+                    else:
+                        _emit('=')
+                else:  # '\\'
+                    if not prev_was_at and prev in _LATIN_VOWELS:
+                        _emit('\u0300')
+                    else:
+                        _emit('`')
+                prev_was_at = False
+                i += 1
             else:
+                prev_was_at = False
                 i += 1
                 alphabet_table = self.ALPHABET[self._alphabet]
                 if ch in alphabet_table:
-                    out.append(alphabet_table[ch])
+                    _emit(alphabet_table[ch])
                 else:
-                    out.append(ch)
+                    _emit(ch)
 
         for idx in bare_sigma_positions:
             j = idx + 1
@@ -499,13 +799,73 @@ class BetaCode:
             if j == len(out) or not (_is_greek_letter(out[j]) or out[j] == '\u2010'):
                 out[idx] = '\u03C2'
 
+        if strict and self._overline:
+            raise ValueError("Unclosed overline escape '<' at end of line")
+
+        return out, styles
+
+    def convert(self, string, *, strict=False):
+        """ Convert a Beta Code string to NFC-normalized UTF-8 using current state. """
+        out, _styles = self._decode_chars(string, strict=strict)
         self._content = unicodedata.normalize("NFC", "".join(out))
         return self._content
+
+    def convert_spans(self, string, *, strict=False):
+        """ Convert a Beta Code line to a plain string or list of structural spans.
+
+        Returns a plain NFC string when no scopes or fonts are active anywhere
+        on the line. Otherwise returns a list of `str | dict` segments where
+        styled/scoped dicts have shape `{"text": ..., "scopes": [...], "fonts": [...]}`
+        (omitting empty `"scopes"` / `"fonts"` keys).
+        """
+        out, styles = self._decode_chars(string, strict=strict)
+        if not out:
+            self._content = ""
+            return ""
+
+        empty_style = ((), ())
+        if all(st == empty_style for st in styles):
+            text = unicodedata.normalize("NFC", "".join(out))
+            self._content = text
+            return text
+
+        spans = []
+        run_chars = [out[0]]
+        run_style = styles[0]
+
+        def _flush(chars, style):
+            text = unicodedata.normalize("NFC", "".join(chars))
+            if not text:
+                return
+            scopes, fonts = style
+            if not scopes and not fonts:
+                spans.append(text)
+            else:
+                seg = {"text": text}
+                if scopes:
+                    seg["scopes"] = list(scopes)
+                if fonts:
+                    seg["fonts"] = list(fonts)
+                spans.append(seg)
+
+        for ch, st in zip(out[1:], styles[1:]):
+            if st == run_style:
+                run_chars.append(ch)
+            else:
+                _flush(run_chars, run_style)
+                run_chars = [ch]
+                run_style = st
+        _flush(run_chars, run_style)
+
+        self._content = unicodedata.normalize("NFC", "".join(out))
+        return spans
 
     def get(self):
         """ Get the result of the most recent conversion. """
         return self._content
 
-def convert(string, default="l"):
+
+def convert(string, default="l", *, strict=False):
     """ Converts Beta Code string to UTF-8. """
-    return BetaCode(string, default=default).get()
+    dec = BetaCode(default=default)
+    return dec.convert(string, strict=strict)
