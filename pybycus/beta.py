@@ -1,5 +1,29 @@
 """ Beta code translation tables. """
 
+import unicodedata
+
+
+_GREEK_DIACRITICS = frozenset(")(/\\=+|?")
+_GREEK_DIACRITIC_ORDER = {
+    ')': 0,   # smooth breathing
+    '(': 0,   # rough breathing
+    '+': 0,   # diaeresis
+    '/': 1,   # acute
+    '\\': 1,  # grave
+    '=': 1,   # circumflex
+    '|': 2,   # iota subscript
+    '?': 3,   # combining dot below
+}
+
+
+def _is_greek_letter(ch):
+    """ Return True if ch is a Greek letter (excluding Greek punctuation). """
+    return (
+        ('\u0370' <= ch <= '\u03FF' or '\u1F00' <= ch <= '\u1FFF')
+        and unicodedata.category(ch).startswith('L')
+    )
+
+
 class BetaCode:
     """ This class converts Beta Code to UTF-8.
 
@@ -211,33 +235,24 @@ class BetaCode:
 
     # 3.1 " – Quotation Marks
     ESCAPE_QUOTES = {
-        0: {True:    '\u201C',     # “ Left Double Quotation Mark
-            False:   '\u201D',     # ” Right Double Quotation Mark
-            "state": True},
-        1: {True:    '\u201E',     # „ Left Low Double Quotation Mark
-            False:   '\u201E',
-            "state": True},
-        2: {True:    '\u201C',     # “ Right High Double Quotation Mark
-            False:   '\u201C',
-            "state": True},
-        3: {True:    '\u2018',     # ‘ Left Single Quotation Mark
-            False:   '\u2019',     # ’ Right Single Quotation Mark
-            "state": True},
-        4: {True:    '\u201A',     # ‚ Left Low Single Quotation Mark
-            False:   '\u201A',
-            "state": True},
-        5: {True:    '\u201B',     # ‛ Right High Single Quotation Mark
-            False:   '\u201B',
-            "state": True},
-        6: {True:    '\u00AB',     # « Left-Pointing Double Angle Quotation Mark
-            False:   '\u00BB',     # » Right-Pointing Double Angle Quotation Mark
-            "state": True},
-        7: {True:    '\u2039',     # ‹ Left-Pointing Single Angle Quotation Mark
-            False:   '\u203A',     # › Right-Pointing Single Angle Quotation Mark
-            "state": True},
-        8: {True:    '\u201C',     # “ Left High Double Quotation Mark
-            False:   '\u201E',     # „ Right Low Double Quotation Mark
-            "state": True},
+        0: {True:  '\u201C',     # “ Left Double Quotation Mark
+            False: '\u201D'},    # ” Right Double Quotation Mark
+        1: {True:  '\u201E',     # „ Left Low Double Quotation Mark
+            False: '\u201E'},
+        2: {True:  '\u201C',     # “ Right High Double Quotation Mark
+            False: '\u201C'},
+        3: {True:  '\u2018',     # ‘ Left Single Quotation Mark
+            False: '\u2019'},    # ’ Right Single Quotation Mark
+        4: {True:  '\u201A',     # ‚ Left Low Single Quotation Mark
+            False: '\u201A'},
+        5: {True:  '\u201B',     # ‛ Right High Single Quotation Mark
+            False: '\u201B'},
+        6: {True:  '\u00AB',     # « Left-Pointing Double Angle Quotation Mark
+            False: '\u00BB'},    # » Right-Pointing Double Angle Quotation Mark
+        7: {True:  '\u2039',     # ‹ Left-Pointing Single Angle Quotation Mark
+            False: '\u203A'},    # › Right-Pointing Single Angle Quotation Mark
+        8: {True:  '\u201C',     # “ Left High Double Quotation Mark
+            False: '\u201E'},    # „ Right Low Double Quotation Mark
         # "50-"59 Papyrological Project Quotation Marks
         # "60-"69 Epigraphical Project Quotation Marks
     }
@@ -245,19 +260,19 @@ class BetaCode:
     def process_quotes(self, mod):
         """ Process beta code starting with ". """
         try:
-            state = self.ESCAPE_QUOTES[mod]["state"]
-            string = self.ESCAPE_QUOTES[mod][state]
-            self.ESCAPE_QUOTES[mod]["state"] = not state
-            return string
+            quotes = self.ESCAPE_QUOTES[mod]
         except KeyError:
-            print("!!! [%s" % mod)
+            print("!!! \"%s" % mod)
             return ""
+        state = self._quote_state.get(mod, True)
+        self._quote_state[mod] = not state
+        return quotes[state]
 
     # 3.2. [ – Brackets
     ESCAPE_LSQUARE = {
         0: '\u005B',     # [ Left Square Bracket
         1: '\u0028',     # ( Left Parenthesis
-        2: '\u2329',     # < Left-Pointing Angle Brackets
+        2: '\u27E8',     # ⟨ Mathematical Left Angle Bracket
         3: '\u007B',     # { Left Curly Bracket
         4: '\u27E6',     # ⟦ Left White Square Bracket
         5: '\u2E44',     # ⌊ Left Low Corner Bracket
@@ -305,7 +320,7 @@ class BetaCode:
     ESCAPE_RSQUARE = {
         0: '\u005D',     # ] Right Square Bracket
         1: '\u0029',     # ) Right Parenthesis
-        2: '\u232A',     # > Right-Pointing Angle Brackets
+        2: '\u27E9',     # ⟩ Mathematical Right Angle Bracket
         3: '\u007D',     # } Right Curly Bracket
         4: '\u27E7',     # ⟧ Right White Square Bracket
         5: '\u2E45',     # ⌋ Right Low Corner Bracket
@@ -395,37 +410,102 @@ class BetaCode:
         '#': process_hash,
     }
 
-    def __init__(self, string):
-        """ Convert beta code in a string. """
-        self._content = u""
-        self._alphabet = "l"
+    def __init__(self, string=None, default="l"):
+        """ Initialize a Beta Code decoder, optionally converting `string`. """
+        self._default_alphabet = default
+        self._alphabet = default
+        self._quote_state = {}
+        self._content = ""
+        if string is not None:
+            self._content = self.convert(string)
+
+    def reset(self, alphabet=None):
+        """ Reset decoder alphabet and quote polarity state. """
+        self._alphabet = self._default_alphabet if alphabet is None else alphabet
+        self._quote_state.clear()
+
+    def reset_quotes(self):
+        """ Reset quote open/close polarity state without changing alphabet. """
+        self._quote_state.clear()
+
+    def convert(self, string):
+        """ Convert a Beta Code string to NFC-normalized UTF-8 using current state. """
+        out = []
+        bare_sigma_positions = []
+        transparent_positions = set()
         i = 0
-        while i < len(string):
-            if string[i] in self.ESCAPE_CODES:
-                esc = string[i]
+        n = len(string)
+        while i < n:
+            ch = string[i]
+            if ch in self.ESCAPE_CODES:
+                esc = ch
                 i += 1
                 mod = 0
-                while i < len(string) and string[i].isdigit():
+                while i < n and string[i].isdigit():
                     mod = mod * 10 + int(string[i])
                     i += 1
-                if i < len(string) and string[i] == '`':
+                if i < n and string[i] == '`':
                     i += 1
-                self._content += self.ESCAPE_CODES[esc](self, mod)
-            else:
-                char = string[i]
-                i += 1
-                if i < len(string) and char == '*':
-                    char += string[i]
-                    i += 1
-                if char in self.ALPHABET[self._alphabet]:
-                    self._content += self.ALPHABET[self._alphabet][char]
+                start = len(out)
+                out.extend(self.ESCAPE_CODES[esc](self, mod))
+                if esc in ('[', ']'):
+                    transparent_positions.update(range(start, len(out)))
+            elif self._alphabet == "g" and ch == '*':
+                j = i + 1
+                pre_diacritics = []
+                while j < n and string[j] in _GREEK_DIACRITICS:
+                    pre_diacritics.append(string[j])
+                    j += 1
+                base_key = None
+                if j + 1 < n and string[j:j + 2] == "S3":
+                    base_key = "*S3"
+                    j += 2
+                elif j < n and ("*" + string[j]) in self.ALPHABET_GREEK:
+                    base_key = "*" + string[j]
+                    j += 1
+                if base_key is not None:
+                    out.append(self.ALPHABET_GREEK[base_key])
+                    if pre_diacritics:
+                        pre_diacritics.sort(key=lambda d: _GREEK_DIACRITIC_ORDER[d])
+                        for d in pre_diacritics:
+                            out.append(self.ALPHABET_GREEK[d])
+                    i = j
                 else:
-                    self._content += char
+                    out.append(ch)
+                    i += 1
+            elif self._alphabet == "g" and ch == 'S':
+                if i + 1 < n and string[i + 1] in ("1", "2", "3"):
+                    out.append(self.ALPHABET_GREEK[string[i:i + 2]])
+                    i += 2
+                else:
+                    bare_sigma_positions.append(len(out))
+                    out.append(self.ALPHABET_GREEK['S'])
+                    i += 1
+            else:
+                i += 1
+                alphabet_table = self.ALPHABET[self._alphabet]
+                if ch in alphabet_table:
+                    out.append(alphabet_table[ch])
+                else:
+                    out.append(ch)
 
-    def get(self):
-        """ Get the result of the conversion. """
+        for idx in bare_sigma_positions:
+            j = idx + 1
+            while j < len(out) and (
+                unicodedata.category(out[j]) == 'Mn'
+                or j in transparent_positions
+            ):
+                j += 1
+            if j == len(out) or not (_is_greek_letter(out[j]) or out[j] == '\u2010'):
+                out[idx] = '\u03C2'
+
+        self._content = unicodedata.normalize("NFC", "".join(out))
         return self._content
 
-def convert(string):
+    def get(self):
+        """ Get the result of the most recent conversion. """
+        return self._content
+
+def convert(string, default="l"):
     """ Converts Beta Code string to UTF-8. """
-    return BetaCode(string).get()
+    return BetaCode(string, default=default).get()

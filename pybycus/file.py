@@ -3,6 +3,59 @@
 import re
 import pybycus.beta
 
+
+def _bump_digits(match):
+    """ Increment a regex-matched digit run while preserving zero-padding width. """
+    digits = match.group(0)
+    return str(int(digits) + 1).zfill(len(digits))
+
+
+def _increment_id(value):
+    """ Increment a citation ID string (numeric, alphanumeric suffix, or range). """
+    if not value:
+        return "1"
+    if re.fullmatch(r"39[\-‐]40", value):
+        return "40"
+    if value[-1].isdigit():
+        return re.sub(r"\d+$", _bump_digits, value)
+    if value[-1].isascii() and value[-1].isalpha():
+        return value[:-1] + chr(ord(value[-1]) + 1)
+    matches = list(re.finditer(r"\d+", value))
+    if matches:
+        last = matches[-1]
+        return value[:last.start()] + _bump_digits(last) + value[last.end():]
+    return value
+
+
+def _ids_equal(a, b):
+    """ Compare author/work IDs, treating zero-padded numeric forms as equal. """
+    if a == b:
+        return True
+    if a is not None and b is not None and a.isdigit() and b.isdigit():
+        return (a.lstrip("0") or "0") == (b.lstrip("0") or "0")
+    return False
+
+
+def slice_id_for_desc(record_id, desc, *, include_metadata=False, document=False):
+    """ Return a copy of `record_id` sliced to the citation levels declared in
+    an IDT work's `desc` dict.
+
+    For standard works (`document=False`), `desc` keys `0..4` (`z..v`) map to
+    `File._id` keys `0x8..0xc`. For document-type works (`document=True`),
+    `desc` key `0` maps to the `n`-level key `0xd` (per Ibycus IDT type 17).
+
+    If `include_metadata` is True, also retain author/work header keys
+    (`0x80..0x83`) when present in `record_id`.
+    """
+    if document:
+        allowed = {0xd for level in desc if level == 0}
+    else:
+        allowed = {0x8 + level for level in desc if 0 <= level <= 4}
+    if include_metadata:
+        allowed.update((0x80, 0x81, 0x82, 0x83))
+    return {k: v for k, v in record_id.items() if k in allowed}
+
+
 class File:
     """ You may be able to use a standard software driver to
     locate the files in the directory and read the file data from
@@ -15,6 +68,7 @@ class File:
         self._f = open(path, "rb")
         self._content = []
         self._id = {}
+        self._beta = pybycus.beta.BetaCode()
 
     def content(self):
         """ Return the content of the file. """
@@ -54,18 +108,35 @@ class File:
         return pybycus.beta.convert(string)
 
     def read_cstring(self):
-        """ Read string terminated by 0xff. """
-        string = u""
-        while self.peek_ubyte() != 0xff:
-            string += chr(self.read_ubyte7())
-        return pybycus.beta.convert(string)
+        """ Read raw 0xff-terminated ASCII ID string without Beta Code conversion.
+
+        Preserves raw ASCII hyphens and any Beta Code escapes in citation IDs,
+        author/work abbreviations (`0x82`/`0x83`), and descriptors (`>= 0xe0`).
+        Callers that want decoded Unicode for abbreviations or descriptors
+        should pass those values through `pybycus.beta.convert()`.
+        """
+        chars = []
+        while True:
+            b = self.peek_ubyte()
+            if b is None or b == 0xff:
+                break
+            chars.append(chr(self.read_ubyte7()))
+        return "".join(chars)
 
     def read_string(self):
-        """ Read 7-bit character string. """
-        string = u""
-        while self.peek_ubyte() <= 0x7f:
-            string += chr(self.read_ubyte())
-        return pybycus.beta.convert(string)
+        """ Read 7-bit character string and decode using stateful Beta Code decoder. """
+        chars = []
+        while True:
+            b = self.peek_ubyte()
+            if b is None or b > 0x7f:
+                break
+            chars.append(chr(self.read_ubyte()))
+        return self._beta.convert("".join(chars))
+
+    def _clear_id_keys(self, predicate):
+        """ Remove all keys from `self._id` matching `predicate`. """
+        for k in [k for k in self._id if predicate(k)]:
+            del self._id[k]
 
     # pylint: disable=R0912,R0915
     def read_id(self):
@@ -73,7 +144,10 @@ class File:
         level = None
         token = None
 
-        while self.peek_ubyte() > 0x7f:
+        while True:
+            b = self.peek_ubyte()
+            if b is None or b <= 0x7f:
+                break
             code = self.read_ubyte()
             left, right = (code & 0xf0) >> 4, code & 0x0f
 
@@ -143,23 +217,11 @@ class File:
             elif 0x8 <= left <= 0xd:
                 level = left
 
+            prev_val = self._id.get(level)
+
             # increment the ID at this level
             if right == 0x0:
-                level_s = [i for i in
-                           re.split(r'([A-Za-z]+)', self._id[level]) if i]
-                # It seems that the original code was dealing with a database that used
-                # the standard hyphen (U+002D), but some versions seem to have the
-                # a different hyphen character (U+2012).
-                # We can just check for both.
-                if re.match(r"^1[\-‐]2$", level_s[-1]): # 1512.001
-                    level_s[-1] = "1-3"
-                elif re.match(r"^39[\-‐]40$", level_s[-1]): # 0137.001
-                    level_s[-1] = "40"
-                elif re.match("[0-9]+", level_s[-1]): # number increment
-                    level_s[-1] = str(int(level_s[-1]) + 1)
-                else: # string increment
-                    level_s[-1] = level_s[-1][:-1] + chr(ord(level_s[-1][-1]) + 1)
-                self._id[level] = "".join(level_s)
+                self._id[level] = _increment_id(prev_val or "")
             # literal binary ID values
             elif 0x1 <= right <= 0x7:
                 self._id[level] = str(right)
@@ -187,10 +249,30 @@ class File:
                                   self.read_cstring()
             # same binary value + new single ASCII character
             elif right == 0xe:
-                self._id[level] += self.read_ubyte7()
+                ch = chr(self.read_ubyte7())
+                prev = prev_val or ""
+                m = re.match(r"^(\d+)", prev)
+                if m:
+                    self._id[level] = m.group(1) + ch
+                else:
+                    self._id[level] = prev + ch
             # no binary value + ASCII string
             elif right == 0xf:
                 self._id[level] = self.read_cstring()
+
+            # Reset lower/stale levels and Beta Code state on author/work transitions
+            if level == 0x80 and not _ids_equal(self._id[level], prev_val):
+                self._clear_id_keys(
+                    lambda k: k in (0x81, 0x82, 0x83) or (0x8 <= k <= 0xd) or k >= 0xe0
+                )
+                self._beta.reset()
+            elif level == 0x81 and not _ids_equal(self._id[level], prev_val):
+                self._clear_id_keys(
+                    lambda k: k == 0x82 or (0x8 <= k <= 0xd) or k >= 0xe0
+                )
+                self._beta.reset()
+            elif level == 0xd and not _ids_equal(self._id[level], prev_val):
+                self._clear_id_keys(lambda k: k >= 0xe0)
 
             if 0x8 <= level <= 0xd:
                 for i in range(0x8, level):

@@ -62,6 +62,13 @@ txt = pybycus.txt.content("./LAT0914.TXT")
 python3 -m pybycus.txt ./LAT0914.TXT
 ```
 
+> **Note on ID & descriptor strings:** Citation IDs (`0x8`–`0xd`), author/work
+> abbreviations (`0x82`, `0x83`), and descriptor levels (`>= 0xe0`) are read as
+> raw ASCII via `File.read_cstring()` so ASCII hyphens and punctuation in IDs
+> are not altered by Beta Code conversion. Callers that want decoded Unicode
+> for abbreviations or descriptors containing Beta Code escapes should pass
+> them to `pybycus.beta.convert()`.
+
 ## Acknowledgements
 
 We would like to thank the following projects, which proved very helpful in

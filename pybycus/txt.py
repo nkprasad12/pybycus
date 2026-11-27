@@ -34,15 +34,19 @@ class Txt(File):
         # first record. Call a subroutine to process the text.  Repeat
         # this process for all records in the block, that is, until the
         # ID data contains the end of block marker.
-        while True:
-            if self.peek_ubyte() is None:
-                break
-            if self.peek_ubyte() == 0x00:
-                _ = self.read_ubyte()
-            elif self.peek_ubyte() > 0x7f:
-                ids = self.read_id()
-            else:
-                self._content.append([self._id.copy(), self.read_string()])
+        try:
+            while True:
+                b = self.peek_ubyte()
+                if b is None:
+                    break
+                if b == 0x00:
+                    _ = self.read_ubyte()
+                elif b > 0x7f:
+                    ids = self.read_id()
+                else:
+                    self._content.append([self._id.copy(), self.read_string()])
+        finally:
+            self._f.close()
 
 def content(path):
     """ Return the content of a TXT file. """
